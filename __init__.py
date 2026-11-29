@@ -42,19 +42,21 @@ CROP_W = {"face": 1152, "full": 680, "medium": 1088, "lower": 880, "feet": 1036}
 GAP = 16
 
 INTRO = ("A character reference reel of {count} shots of one single {n}, edited with hard cuts and no transitions. "
-         "Every shot is a static studio reference shot: locked-off camera with no camera movement, seamless plain light-grey studio backdrop, "
+         "Every shot is a separate static studio reference shot: locked-off camera with no camera movement, seamless plain light-grey studio backdrop, "
          "soft even front lighting without hard shadows, identical lighting, colors and white balance in every shot. "
-         "In every shot {s} stands still and holds the pose. Exactly one person in frame, no props, no added text, no logos, no frames or panels.")
+         "Between shots there is an instant hard cut on a single frame: no morphing, no dissolve, no motion blur and no movement from one pose into the next. "
+         "Each shot starts already in its final pose, and {s} stays completely still for the whole shot. "
+         "Exactly one person in frame, no props, no added text, no logos, no frames or panels.")
 # reference slots: (input name, role sentence). <Picture n> numbers are assigned from the connected slots only.
 REF_SLOTS = [  # (input name, default text). The prompt gets "<Picture n> <text>" for every connected slot.
     ("ref_1", "is the identity reference for the face."),
     ("ref_2", "shows the same face from another angle."),
-    ("ref_3", "shows the complete outfit."),
+    ("ref_3", "shows the complete outfit only; if a person wears it in this picture, that is a different person: ignore their face, hair, skin and body."),
     ("ref_4", "shows the shoes and accessories."),
     ("ref_5", "shows the hairstyle in detail."),
     ("ref_6", "shows a tattoo and where it is placed on the body."),
 ]
-REF_INTRO = "Identity and outfit: the character is the person from the reference pictures."
+REF_INTRO = "Identity and outfit: the character is the person shown in the face reference."
 REF_OUTRO = ("Use the pictures only as identity and outfit references, not their backgrounds, lighting or framing. "
              "Facial identity, hairstyle, hair color, skin tone, body type and the complete outfit, shoes and accessories stay exactly identical in every shot.")
 
@@ -68,7 +70,10 @@ def build_roles(present, texts):
             lines.append(f"<Picture {k}> " + (text.strip() or "is an additional reference for the character."))
     if not lines:
         return ""
-    return " ".join([REF_INTRO] + lines + [REF_OUTRO])
+    
+    face = ("The character's face, hair and skin come only from <Picture 1> and stay identical in every shot, "
+        "including the full-body and back shots.") if present[0] else ""
+    return " ".join(x for x in [REF_INTRO] + lines + [face, REF_OUTRO] if x)
 
 
 def _load_pose(gender, idx, name):
@@ -157,7 +162,8 @@ class H3PoseSheetPlan:
             lines.append(f"[Shot {k + 1}] {_fmt(k * fpp / FPS)}-{_fmt((k + 1) * fpp / FPS)}: {text}")
         if length > total:
             lines.append(f"From {_fmt(total / FPS)} to the end: shot {n} continues unchanged.")
-        lines.append("Audio: complete silence. No dialogue, no music, no sound effects.")
+        cut = "Hard cut. " if k else ""
+        lines.append(f"[Shot {k + 1}] {_fmt(k * fpp / FPS)}-{_fmt((k + 1) * fpp / FPS)}: {cut}{text}")
         shot_list = "\n".join(lines)
         parts = [INTRO.format(count=n, **w), build_roles([r is not None for r in refs], ref_texts), character_notes.strip(), shot_list]
         prompt = "\n\n".join(x for x in parts if x)

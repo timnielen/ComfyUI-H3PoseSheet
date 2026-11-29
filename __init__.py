@@ -45,11 +45,30 @@ INTRO = ("A character reference reel of {count} shots of one single {n}, edited 
          "Every shot is a static studio reference shot: locked-off camera with no camera movement, seamless plain light-grey studio backdrop, "
          "soft even front lighting without hard shadows, identical lighting, colors and white balance in every shot. "
          "In every shot {s} stands still and holds the pose. Exactly one person in frame, no props, no added text, no logos, no frames or panels.")
-DEFAULT_ROLES = ("Identity and outfit: the character is the person from the reference pictures. "
-                 "<Picture 1> is the identity reference for the face. <Picture 2> shows the face from another angle. "
-                 "<Picture 3> shows the complete outfit. <Picture 4> shows the shoes and accessories. "
-                 "Use the pictures only as identity and outfit references, not their backgrounds, lighting or framing. "
-                 "Facial identity, hairstyle, hair color, skin tone, body type and the complete outfit, shoes and accessories stay exactly identical in every shot.")
+# reference slots: (input name, role sentence). <Picture n> numbers are assigned from the connected slots only.
+REF_SLOTS = [  # (input name, default text). The prompt gets "<Picture n> <text>" for every connected slot.
+    ("ref_1", "is the identity reference for the face."),
+    ("ref_2", "shows the same face from another angle."),
+    ("ref_3", "shows the complete outfit."),
+    ("ref_4", "shows the shoes and accessories."),
+    ("ref_5", "shows the hairstyle in detail."),
+    ("ref_6", "shows a tattoo and where it is placed on the body."),
+]
+REF_INTRO = "Identity and outfit: the character is the person from the reference pictures."
+REF_OUTRO = ("Use the pictures only as identity and outfit references, not their backgrounds, lighting or framing. "
+             "Facial identity, hairstyle, hair color, skin tone, body type and the complete outfit, shoes and accessories stay exactly identical in every shot.")
+
+
+def build_roles(present, texts):
+    """present/texts: per REF_SLOTS entry, in H3 input order. Numbers count connected slots only."""
+    lines, k = [], 0
+    for ok, text in zip(present, texts):
+        if ok:
+            k += 1
+            lines.append(f"<Picture {k}> " + (text.strip() or "is an additional reference for the character."))
+    if not lines:
+        return ""
+    return " ".join([REF_INTRO] + lines + [REF_OUTRO])
 
 
 def _load_pose(gender, idx, name):
@@ -96,20 +115,26 @@ class H3PoseSheetPlan:
         }
         for i, p in enumerate(POSES):
             req[f"{i + 1:02d}_{p[0]}"] = ("BOOLEAN", {"default": True})
-        req["reference_roles"] = ("STRING", {"multiline": True, "default": DEFAULT_ROLES,
-                                             "tooltip": "Which <Picture n> is what. Numbers follow the connected ref_image inputs in order."})
+        for name, default in REF_SLOTS:
+            req[f"{name}_text"] = ("STRING", {"multiline": True, "default": default,
+                                              "tooltip": f"What the picture on {name} shows. Used only when {name} is connected; '<Picture n>' is put in front automatically."})
         req["character_notes"] = ("STRING", {"multiline": True, "default": "",
                                              "tooltip": "Anything the photos don't show (age, things to leave out, ...)."})
         req["shot_overrides"] = ("STRING", {"multiline": True, "default": "",
                                             "tooltip": "Optional. One line per pose to replace its shot text, e.g.\nface_angry: close-up, frontal, furious shouting expression, mouth open."})
-        return {"required": req}
+        opt = {name: ("IMAGE", {"tooltip": "Optional reference photo. Bypass/mute or disconnect it and the <Picture n> numbering in the prompt adapts."})
+               for name, _ in REF_SLOTS}
+        return {"required": req, "optional": opt}
 
-    RETURN_TYPES = ("IMAGE", "INT", "STRING", "H3_POSE_PLAN", "STRING")
-    RETURN_NAMES = ("control_video", "length", "prompt", "plan", "shot_list")
+    RETURN_TYPES = ("IMAGE", "INT", "STRING", "H3_POSE_PLAN", "STRING") + ("IMAGE",) * len(REF_SLOTS)
+    RETURN_NAMES = ("control_video", "length", "prompt", "plan", "shot_list") + tuple(n for n, _ in REF_SLOTS)
     FUNCTION = "plan"
     CATEGORY = "H3 Pose Sheet"
 
-    def plan(self, gender, width, height, frames_per_pose, reference_roles, character_notes, shot_overrides, **toggles):
+    def plan(self, gender, width, height, frames_per_pose, character_notes, shot_overrides, **kwargs):
+        refs = [kwargs.pop(name, None) for name, _ in REF_SLOTS]
+        ref_texts = [kwargs.pop(f"{name}_text", d) for name, d in REF_SLOTS]
+        toggles = kwargs
         chosen = [(i, p) for i, p in enumerate(POSES) if toggles.get(f"{i + 1:02d}_{p[0]}", True)]
         if not chosen:
             raise ValueError("H3 Pose Sheet Plan: select at least one pose.")
@@ -134,12 +159,12 @@ class H3PoseSheetPlan:
             lines.append(f"From {_fmt(total / FPS)} to the end: shot {n} continues unchanged.")
         lines.append("Audio: complete silence. No dialogue, no music, no sound effects.")
         shot_list = "\n".join(lines)
-        parts = [INTRO.format(count=n, **w), reference_roles.strip(), character_notes.strip(), shot_list]
+        parts = [INTRO.format(count=n, **w), build_roles([r is not None for r in refs], ref_texts), character_notes.strip(), shot_list]
         prompt = "\n\n".join(x for x in parts if x)
 
         plan = {"gender": gender, "fpp": fpp, "poses": [(i, p[0], p[1]) for i, p in chosen], "length": length}
         print(f"[H3PoseSheet] {n} poses x {fpp} frames = {total} -> length {length} ({length / FPS:.1f}s)")
-        return (control, length, prompt, plan, shot_list)
+        return (control, length, prompt, plan, shot_list, *refs)
 
 
 class H3PoseSheetSave:

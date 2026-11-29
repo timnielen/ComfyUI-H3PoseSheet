@@ -19,8 +19,8 @@ POSES = [
     ("face_front",    "face",   0, "close-up portrait, head and shoulders, frontal; {s} looks straight into the lens with a neutral, relaxed expression, mouth closed."),
     ("face_3q_left",  "face",   0, "close-up portrait, head and shoulders; {p} head is turned 45 degrees toward screen-left (three-quarter view) while the shoulders stay square to the camera; neutral expression, mouth closed."),
     ("face_3q_right", "face",   0, "close-up portrait, head and shoulders; {p} head is turned 45 degrees toward screen-right (three-quarter view) while the shoulders stay square to the camera; neutral expression, mouth closed."),
-    ("face_smile",    "face",   1, "close-up portrait, head and shoulders, frontal, looking into the lens; {s} gives a warm, open, genuine smile showing the upper teeth, cheeks lifted, eyes slightly narrowed by the smile."),
-    ("face_angry",    "face",   1, "close-up portrait, head and shoulders, frontal, looking into the lens; {s} looks angry: eyebrows lowered and drawn together, a deep frown, narrowed eyes, lips pressed together, tense jaw."),
+    ("face_smile",    "face",   1, "close-up portrait, head and shoulders, frontal, looking into the lens; facial expression: {expression_1}"),
+    ("face_angry",    "face",   1, "close-up portrait, head and shoulders, frontal, looking into the lens; facial expression: {expression_2}"),
     ("full_front",    "full",   2, "full-body shot, front view, head to feet fully visible including both shoes and some floor below them; {s} stands upright in a relaxed neutral pose, arms hanging slightly away from the body, feet hip-width apart, neutral expression."),
     ("full_side",     "full",   2, "full-body shot, exact side profile, {s} faces screen-right, head to feet fully visible, arms relaxed at the sides."),
     ("full_back",     "full",   2, "full-body shot from directly behind, {s} faces away from the camera; the back of {p} head, {p} hair and the back of the complete outfit are visible, head to feet fully visible."),
@@ -35,6 +35,11 @@ POSES = [
 ROW_ORDER = [["face_3q_left", "face_front", "face_3q_right"],
              ["face_smile", "face_angry", "medium_front", "medium_3q", "medium_back"],
              ["full_front", "full_side", "full_back", "lower_front", "feet_front", "feet_side"]]
+# default text for the two expression shots (04 and 05); editable on the node
+EXPRESSIONS = [
+    ("expression_1", "a warm, open, genuine smile showing the upper teeth, cheeks lifted, eyes slightly narrowed by the smile."),
+    ("expression_2", "angry: eyebrows lowered and drawn together, a deep frown, narrowed eyes, lips pressed together, tense jaw."),
+]
 WORDS = {"female": dict(s="she", p="her", n="woman"), "male": dict(s="he", p="his", n="man")}
 # sheet cell: everything scaled to 1152x1536 (3:4), then cropped to this width (full height)
 CELL_W, CELL_H = 1152, 1536
@@ -70,9 +75,8 @@ def build_roles(present, texts):
             lines.append(f"<Picture {k}> " + (text.strip() or "is an additional reference for the character."))
     if not lines:
         return ""
-    
     face = ("The character's face, hair and skin come only from <Picture 1> and stay identical in every shot, "
-        "including the full-body and back shots.") if present[0] else ""
+            "including the full-body and back shots.") if present[0] else ""
     return " ".join(x for x in [REF_INTRO] + lines + [face, REF_OUTRO] if x)
 
 
@@ -129,6 +133,10 @@ class H3PoseSheetPlan:
                                             "tooltip": "Optional. One line per pose to replace its shot text, e.g.\nface_angry: close-up, frontal, furious shouting expression, mouth open."})
         opt = {name: ("IMAGE", {"tooltip": "Optional reference photo. Bypass/mute or disconnect it and the <Picture n> numbering in the prompt adapts."})
                for name, _ in REF_SLOTS}
+        # optional widgets go last, so workflows saved before this change keep their widget values
+        for name, default in EXPRESSIONS:
+            opt[name] = ("STRING", {"multiline": True, "default": default,
+                                    "tooltip": f"Expression for shot {'04' if name.endswith('1') else '05'} (face_smile / face_angry slot). Pronouns {{s}} / {{p}} work."})
         return {"required": req, "optional": opt}
 
     RETURN_TYPES = ("IMAGE", "INT", "STRING", "H3_POSE_PLAN", "STRING") + ("IMAGE",) * len(REF_SLOTS)
@@ -137,6 +145,7 @@ class H3PoseSheetPlan:
     CATEGORY = "H3 Pose Sheet"
 
     def plan(self, gender, width, height, frames_per_pose, character_notes, shot_overrides, **kwargs):
+        exprs = {name: (kwargs.pop(name, None) or default).strip() for name, default in EXPRESSIONS}
         refs = [kwargs.pop(name, None) for name, _ in REF_SLOTS]
         ref_texts = [kwargs.pop(f"{name}_text", d) for name, d in REF_SLOTS]
         toggles = kwargs
@@ -158,12 +167,12 @@ class H3PoseSheetPlan:
         over = _parse_overrides(shot_overrides)
         lines = []
         for k, (i, p) in enumerate(chosen):
-            text = over.get(p[0], p[3]).format(**w)
-            lines.append(f"[Shot {k + 1}] {_fmt(k * fpp / FPS)}-{_fmt((k + 1) * fpp / FPS)}: {text}")
+            text = over.get(p[0], p[3]).format(**w, **{k: v.format(**w) for k, v in exprs.items()})
+            cut = "Hard cut. " if k else ""
+            lines.append(f"[Shot {k + 1}] {_fmt(k * fpp / FPS)}-{_fmt((k + 1) * fpp / FPS)}: {cut}{text}")
         if length > total:
             lines.append(f"From {_fmt(total / FPS)} to the end: shot {n} continues unchanged.")
-        cut = "Hard cut. " if k else ""
-        lines.append(f"[Shot {k + 1}] {_fmt(k * fpp / FPS)}-{_fmt((k + 1) * fpp / FPS)}: {cut}{text}")
+        lines.append("Audio: complete silence. No dialogue, no music, no sound effects.")
         shot_list = "\n".join(lines)
         parts = [INTRO.format(count=n, **w), build_roles([r is not None for r in refs], ref_texts), character_notes.strip(), shot_list]
         prompt = "\n\n".join(x for x in parts if x)
